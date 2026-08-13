@@ -1,115 +1,113 @@
-# BeConnect Pi Sender (MVP)
+# Echo Raspberry Pi sender
 
-Raspberry Pi BLE broadcaster compatible with the existing BeConnect Android receiver app.
+`beconnect-pi` is a Python 3.10+ utility that stores alert packets and exposes one selected packet through a BlueZ BLE advertisement and GATT server.
 
-## What it does
-- Stores and manages alert packets from CLI.
-- Publishes one current alert to `~/.beconnect-pi/current_alert.json`.
-- Broadcasts continuously via BLE advertisement + GATT service.
-- Serves chunked alert JSON using the same protocol as Android gateway mode.
+> **Status:** package installation, local state operations, and 9 model/protocol tests are verified. BLE advertisement and transfer require Raspberry Pi or Linux hardware and were not exercised during the documentation review. The current advertisement metadata does not use the same alert ID or severity mapping as the Flutter app. Read [the protocol compatibility notes](../docs/protocol.md#discovery-data-by-implementation) before relying on automatic relay.
 
 ## Requirements
-- Raspberry Pi OS with Bluetooth adapter (Pi 5 built-in BLE is fine).
-- Python 3.10+.
-- BlueZ daemon running (`bluetoothd`).
-- Root or capabilities allowing BLE advertising/GATT peripheral registration.
 
-## Install
+- Linux with BlueZ and D-Bus
+- A BLE adapter that supports peripheral mode
+- Python 3.10 or newer
+- Permission to register GATT services and LE advertisements on the system bus
+
+On Raspberry Pi OS, the base packages are typically installed with:
+
 ```bash
-cd /home/becon/BeConnect-1/pi_sender
-python3 -m venv .venv
-source .venv/bin/activate
-pip install --upgrade pip
-pip install -e .
+sudo apt-get update
+sudo apt-get install -y bluetooth bluez python3-venv
 ```
 
-## Command workflow (from VS Code terminal)
-Create a new alert:
+## Install and test
+
+From the repository root:
+
+```bash
+cd pi_sender
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -e ".[dev]"
+python -m pytest -q
+```
+
+The test suite covers alert model validation, ID generation, chunk framing, and the metadata layout produced by this package. It does not start BlueZ or perform a radio transfer.
+
+## CLI workflow
+
+Create an alert:
+
 ```bash
 beconnect-pi alert new \
-  --headline "Tornado Warning for Central County" \
-  --severity Extreme \
-  --expires 1767225600 \
-  --instructions "Take shelter in an interior room immediately." \
+  --headline "Test weather alert" \
+  --severity Severe \
+  --expires 1893456000 \
+  --instructions "Move indoors and monitor official guidance." \
   --source-url "local://operator" \
   --verified false
 ```
 
-List alerts:
+Inspect and edit saved alerts:
+
 ```bash
 beconnect-pi alert list
+beconnect-pi alert show <alert_id>
+beconnect-pi alert edit <alert_id> --severity Moderate
+beconnect-pi alert delete <alert_id>
 ```
 
-Edit an alert:
-```bash
-beconnect-pi alert edit <alert_id> --headline "Updated headline" --severity Severe
-```
+Select an alert and run the broadcaster in the foreground:
 
-Publish an alert for broadcast:
 ```bash
 beconnect-pi publish <alert_id>
-```
-
-Start broadcasting (background process):
-```bash
-beconnect-pi broadcast start
-```
-
-Check status:
-```bash
-beconnect-pi status
-```
-
-Stop broadcasting:
-```bash
-beconnect-pi broadcast stop
-```
-
-Run foreground mode for debugging:
-```bash
 beconnect-pi broadcast start --foreground
 ```
 
-## Files used
-- `~/.beconnect-pi/alerts.json`
-- `~/.beconnect-pi/current_alert.json`
-- `~/.beconnect-pi/broadcaster.pid`
-- `~/.beconnect-pi/broadcaster.log`
-
-## Protocol compatibility (Android receiver)
-- Service UUID: `0000BCBC-0000-1000-8000-00805F9B34FB`
-- Alert characteristic (READ): `0000BCB1-0000-1000-8000-00805F9B34FB`
-- Control characteristic (WRITE): `0000BCB2-0000-1000-8000-00805F9B34FB`
-- Manufacturer ID: `0x1234`
-- Advertisement metadata: `[severity:1][alertIdHash:4][fetchedAt:4]`
-- Frame format: `[chunkIndex:2][totalChunks:2][payload:N]`
-
-## Streamlit Operator UI
-
-This repo now includes a lightweight UI wrapper at `pi_sender/streamlit_app.py`.
-It uses the existing `beconnect_pi` model/storage/broadcast logic; no new data layer is introduced.
-
-Install UI dependency:
+Foreground mode is the clearest way to see BlueZ errors. For background operation:
 
 ```bash
-cd pi_sender
-pip install -e .[ui]
+beconnect-pi broadcast start
+beconnect-pi status
+beconnect-pi broadcast stop
 ```
 
-Run the UI:
+The background process polls `current_alert.json` every 2 seconds. Publishing another alert updates the running GATT server and re-registers its advertisement.
+
+Use `--state-dir DIR` before the subcommand to override the default state directory:
 
 ```bash
-cd pi_sender
+beconnect-pi --state-dir /path/to/state alert list
+```
+
+## Streamlit operator UI
+
+The optional UI calls the same model and storage code as the CLI.
+
+```bash
+python -m pip install -e ".[ui]"
 streamlit run streamlit_app.py
 ```
 
-What you can do in the UI:
-- Create/save alerts
-- Publish selected alert to `current_alert.json`
-- Start/stop BLE broadcaster
-- View broadcaster status + log tail
+Set `BECONNECT_PI_STATE_DIR` to use a state directory other than `~/.beconnect-pi`.
 
-## Notes
-- Android receivers still need to open Receiver Mode and tap a beacon.
-- Updating `current_alert.json` by running `publish` is picked up by the broadcaster within ~2 seconds.
-- If BLE startup fails, inspect `~/.beconnect-pi/broadcaster.log`.
+## State files
+
+| File | Purpose |
+|---|---|
+| `~/.beconnect-pi/alerts.json` | Saved alert list |
+| `~/.beconnect-pi/current_alert.json` | Alert selected for broadcast |
+| `~/.beconnect-pi/broadcaster.pid` | Background process ID |
+| `~/.beconnect-pi/broadcaster.log` | Background process output |
+
+## Protocol summary
+
+The server registers the same service and GATT characteristic UUIDs as the Flutter app. It serializes raw UTF-8 JSON and serves indexed frames with a 4-byte big-endian header. Full details and the current interoperation gaps are in [docs/protocol.md](../docs/protocol.md).
+
+## Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| No compatible adapter | Confirm the adapter exposes both `GattManager1` and `LEAdvertisingManager1` |
+| D-Bus permission error | Run with an account or service policy allowed to register GATT and advertising objects |
+| Background start fails | Inspect `~/.beconnect-pi/broadcaster.log` or use `--foreground` |
+| Receiver repeatedly downloads the alert | The Pi advertisement hash is not the Flutter database `alertId`; see the protocol notes |
